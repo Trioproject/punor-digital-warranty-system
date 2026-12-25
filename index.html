@@ -101,7 +101,7 @@
         }
     </style>
     <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js"></script>
-    <script>if (location.hash.startsWith("#w=")) document.documentElement.style.visibility = "hidden";</script>
+    <script>if (/^#[wk]=/.test(location.hash)) document.documentElement.style.visibility = "hidden";</script>
 </head>
 <body class="min-h-screen flex flex-col lg:flex-row pb-20 lg:pb-0">
 
@@ -881,7 +881,13 @@
 
     <!-- ==================== PURE SELF-CONTAINED VANILLA JS ==================== -->
 <div id="fb-login" style="display:none;position:fixed;inset:0;z-index:9999;background:#090f20;align-items:center;justify-content:center;padding:20px">
-  <form id="fb-login-form" class="bg-white rounded-2xl border-2 border-amber-400 p-6 w-full max-w-sm space-y-3">
+  <div id="fb-guest" class="bg-white rounded-2xl border-2 border-amber-400 p-6 w-full max-w-sm text-center space-y-4">
+    <h2 class="text-lg font-extrabold text-slate-900">ពូណ / PUNOR</h2>
+    <p class="text-sm text-slate-700">អតិថិជនមិនចាំបាច់ Login ទេ។ សូមស្កេន QR លើកាតធានារបស់អ្នក។</p>
+    <p class="text-xs text-slate-500">No login needed. Please scan the QR code on your warranty card.</p>
+    <button type="button" id="fb-staff" class="text-xs text-slate-500 underline">សម្រាប់ហាង (Shop staff)</button>
+  </div>
+  <form id="fb-login-form" style="display:none" class="bg-white rounded-2xl border-2 border-amber-400 p-6 w-full max-w-sm space-y-3">
     <h2 class="text-lg font-extrabold text-slate-900">ចូលប្រព័ន្ធធានា PUNOR</h2>
     <input id="fb-email" type="email" required autocomplete="username" placeholder="អ៊ីមែល (Email)" class="w-full border border-slate-300 rounded-xl px-3 py-2.5 text-sm">
     <input id="fb-pass" type="password" required autocomplete="current-password" placeholder="ពាក្យសម្ងាត់ (Password)" class="w-full border border-slate-300 rounded-xl px-3 py-2.5 text-sm">
@@ -1167,12 +1173,70 @@
             const PUBLIC_URL = "https://trioproject.github.io/punor-digital-warranty-system/";
 
             // ព័ត៌មានអតិថិជនស្ថិតនៅក្នុង QR ផ្ទាល់ (មិនអានពី Database)
+            // អក្សរខ្មែរខ្ចប់ត្រឹម 1 byte ដើម្បីកុំឱ្យ QR ញឹកពេក
+            function packText(text) {
+                const out = [];
+                for (let i = 0; i < text.length; i++) {
+                    const c = text.charCodeAt(i);
+                    if (c < 128) out.push(c);
+                    else if (c >= 0x1780 && c < 0x1800) out.push(c - 0x1700);
+                    else out.push(1, c >> 8, c & 255);
+                }
+                return btoa(String.fromCharCode(...out)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+            }
+            function unpackText(code) {
+                const bin = atob(code.replace(/-/g, "+").replace(/_/g, "/"));
+                let text = "";
+                for (let i = 0; i < bin.length; i++) {
+                    let c = bin.charCodeAt(i);
+                    if (c === 1) { c = bin.charCodeAt(i + 1) * 256 + bin.charCodeAt(i + 2); i += 2; }
+                    else if (c >= 128) c += 0x1700;
+                    text += String.fromCharCode(c);
+                }
+                return text;
+            }
+
             function clientLink(rec) {
-                const data = [rec.warrantyId, rec.customerName, rec.productName, rec.serialNumber,
-                    rec.expiryDate, appState.shop.shopName, appState.shop.contact];
-                const bytes = new TextEncoder().encode(JSON.stringify(data));
-                const code = btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-                return PUBLIC_URL + "#w=" + code;
+                const shop = appState.shop;
+                const base = DEFAULT_PRODUCT_TYPES.find(p => p.id === rec.productTypeId) || {};
+                const skip = (value, usual) => value === usual ? "" : (value || "");
+                const data = [rec.warrantyId, rec.customerName, rec.customerPhone, rec.customerAddress || "",
+                    rec.productTypeId || "", skip(getRecordProductTypeLabel(rec), base.name),
+                    rec.productName, rec.productModel || "", rec.serialNumber, rec.purchaseDate, rec.expiryDate,
+                    skip(getRecordEffectiveTerms(rec), base.terms), rec.frameAccent || "gold",
+                    skip(shop.shopName, DEFAULT_SHOP.shopName), skip(shop.slogan, DEFAULT_SHOP.slogan),
+                    skip(shop.contact, DEFAULT_SHOP.contact), skip(shop.address, DEFAULT_SHOP.address),
+                    shop.footerNote || ""];
+                return PUBLIC_URL + "#k=" + packText(data.join("\u0002"));
+            }
+
+            // បង្ហាញកាតធានាដូចរូបកាតដើម
+            async function showClientCard(code) {
+                document.body.className = "min-h-screen bg-slate-900 p-3";
+                document.body.innerHTML = '<div id="toast-container" class="hidden"></div><img id="card-preview-img" alt="Warranty card" class="block w-full max-w-3xl h-auto mx-auto"><p id="client-msg" class="text-center text-sm text-white py-4">កំពុងផ្ទុក…</p>';
+                document.documentElement.style.visibility = "";
+                const msg = document.getElementById("client-msg");
+                try {
+                    const [warrantyId, customerName, customerPhone, customerAddress, productTypeId, typeName,
+                        productName, productModel, serialNumber, purchaseDate, expiryDate, terms, frameAccent,
+                        shopName, slogan, contact, address, footerNote] = unpackText(code).split("\u0002");
+                    if (footerNote === undefined) throw new Error("incomplete");
+                    const base = DEFAULT_PRODUCT_TYPES.find(p => p.id === productTypeId) || {};
+                    appState.shop = Object.assign({}, DEFAULT_SHOP, {
+                        shopName: shopName || DEFAULT_SHOP.shopName, slogan: slogan || DEFAULT_SHOP.slogan,
+                        contact: contact || DEFAULT_SHOP.contact, address: address || DEFAULT_SHOP.address, footerNote
+                    });
+                    appState.activeCardRecord = {
+                        warrantyId, customerName, customerPhone, customerAddress, productTypeId,
+                        productTypeName: typeName || base.name, productName, productModel, serialNumber,
+                        purchaseDate, expiryDate, warrantyTerms: terms || base.terms, frameAccent,
+                        frameMode: "full-bleed", customBgOpacity: 35
+                    };
+                    await generateCardPng(false, true, true);
+                    msg.textContent = document.getElementById("card-preview-img").src ? "" : "មិនអាចបង្ហាញកាតបានទេ";
+                } catch (e) {
+                    msg.textContent = "QR មិនត្រឹមត្រូវ (Invalid QR code)";
+                }
             }
 
             function showClientView(code) {
@@ -1348,6 +1412,13 @@
                 const msg = document.getElementById("fb-msg");
                 const out = document.getElementById("fb-logout");
                 box.style.display = "flex";
+
+                const showStaffForm = () => {
+                    document.getElementById("fb-guest").style.display = "none";
+                    document.getElementById("fb-login-form").style.display = "";
+                };
+                document.getElementById("fb-staff").addEventListener("click", showStaffForm);
+                if (location.hash === "#staff") showStaffForm();
 
                 document.getElementById("fb-login-form").addEventListener("submit", e => {
                     e.preventDefault();
@@ -2150,7 +2221,7 @@
             }
 
             // Ultra-Crisp 2x High-DPI HTML5 Canvas PNG Renderer
-            async function generateCardPng(triggerAutoDownload, previewOnly) {
+            async function generateCardPng(triggerAutoDownload, previewOnly, forClient) {
                 const rec = appState.activeCardRecord;
                 const s = appState.shop;
                 if (!rec) return;
@@ -2161,8 +2232,9 @@
                         await Promise.all(["400", "600", "700"].map(w => document.fonts.load(`${w} 16px 'Noto Sans Khmer'`, "ក"))).catch(() => {});
                     }
                     const [logoImg, photoImg, footerImgObj] = await Promise.all([
-                        loadImgPromise(s.logoDataUrl),
-                        loadImgPromise(rec.customBgDataUrl),
+                        // ទំព័រអតិថិជនប្រើ logo.png និង background.jpg ក្នុង Repository (បើមាន)
+                        loadImgPromise(forClient ? "logo.png" : s.logoDataUrl),
+                        loadImgPromise(forClient ? "background.jpg" : rec.customBgDataUrl),
                         loadImgPromise(s.footerImageDataUrl)
                     ]);
 
@@ -2176,7 +2248,7 @@
                     const prodTypeLabel = getRecordProductTypeLabel(rec);
                     const effectiveTerms = `លក្ខខណ្ឌធានា៖ ${getRecordEffectiveTerms(rec)}`;
 
-                    const isFullBleed = hasPhoto && mode === "full-bleed";
+                    const isFullBleed = forClient || (hasPhoto && mode === "full-bleed");
                     const isFramedPhoto = hasPhoto && mode === "framed-photo";
                     const framedBannerH = isFramedPhoto ? 236 : 0;
                     const bodyStartY = 182 + framedBannerH;
@@ -2315,7 +2387,15 @@
                     // 1. Paint Card Background
                     const headerH = 166;
                     if (isFullBleed) {
-                        drawCoverFocal(photoImg, 0, 0, baseW, baseH, focal);
+                        if (photoImg) {
+                            drawCoverFocal(photoImg, 0, 0, baseW, baseH, focal);
+                        } else {
+                            const dusk = ctx.createLinearGradient(0, 0, baseW, baseH);
+                            dusk.addColorStop(0, "#64748b");
+                            dusk.addColorStop(1, "#1e293b");
+                            ctx.fillStyle = dusk;
+                            ctx.fillRect(0, 0, baseW, baseH);
+                        }
                         ctx.fillStyle = `rgba(9, 15, 32, ${alpha})`;
                         ctx.fillRect(0, 0, baseW, baseH);
                     } else {
@@ -2491,8 +2571,8 @@
 
                     // 9. Right QR Matrix Box
                     const qrMat = generateQrMatrix(clientLink(rec));
-                    const qrPx = 132;
-                    const qx = 876;
+                    const qrPx = 140;
+                    const qx = 866;
                     const qy = bodyStartY + 8;
                     rRect(qx - 10, qy - 10, qrPx + 20, qrPx + 20, 14);
                     ctx.fillStyle = "#ffffff";
@@ -3366,6 +3446,10 @@
             // Boot Application
             if (location.hash.startsWith("#w=")) {
                 showClientView(location.hash.slice(3));
+                return;
+            }
+            if (location.hash.startsWith("#k=")) {
+                showClientCard(location.hash.slice(3));
                 return;
             }
             initStorage();
